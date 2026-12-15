@@ -323,6 +323,14 @@ cmd_list() {
         _cl_r=$(result_of "$_cl_n")
         _cl_st=$(printf '%s' "$_cl_r" | cut -f2); _cl_ms=$(printf '%s' "$_cl_r" | cut -f3)
         _cl_ts=$(printf '%s' "$_cl_r" | cut -f4); _cl_dt=$(printf '%s' "$_cl_r" | cut -f5)
+        # "connected" comes from the live state, never from the results file:
+        # after switching servers the old profile must not still say
+        # connected, nor the new one show its pre-connect handshake time.
+        if [ "$_cl_act" = 1 ]; then
+            _cl_st=active; _cl_dt="connected - see live health"
+        elif [ "$_cl_st" = active ]; then
+            _cl_st=; _cl_ms=; _cl_ts=; _cl_dt=   # stale row from an older version
+        fi
         _cl_ep=; [ -z "$_cl_err" ] && _cl_ep=$(ep_display "$P_EP_HOST" "$P_EP_PORT")
         if [ "$_cl_json" = 1 ]; then
             [ "$_cl_first" = 1 ] || printf ','
