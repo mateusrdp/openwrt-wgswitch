@@ -135,13 +135,18 @@ return view.extend({
 			if (p.valid && !p.active)
 				btns.push(E('button', { 'class': 'btn cbi-button', 'disabled': busy ? true : null,
 					'click': ui.createHandlerFn(self, 'handleTest', [ p.name ]) }, _('Test')));
-			btns.push(E('button', { 'class': 'btn cbi-button cbi-button-edit',
-				'click': ui.createHandlerFn(self, 'handleEdit', p.name) }, _('Edit')));
-			if (!p.active)
+			/* Profiles from a provider package are managed on its own page. */
+			const own = !p.source || p.source === 'file';
+			if (own)
+				btns.push(E('button', { 'class': 'btn cbi-button cbi-button-edit',
+					'click': ui.createHandlerFn(self, 'handleEdit', p.name) }, _('Edit')));
+			if (own && !p.active)
 				btns.push(E('button', { 'class': 'btn cbi-button cbi-button-remove',
 					'click': ui.createHandlerFn(self, 'handleRemove', p.name) }, _('Delete')));
+			const label = p.active ? E('strong', {}, '%s ✓'.format(p.name)) : p.name;
 			return E('tr', { 'class': 'tr' + (p.active ? ' cbi-rowstyle-2' : '') }, [
-				E('td', { 'class': 'td' }, p.active ? E('strong', {}, '%s ✓'.format(p.name)) : p.name),
+				E('td', { 'class': 'td' }, own ? label
+					: [ label, ' ', E('small', {}, _('(from %s)').format(p.source)) ]),
 				E('td', { 'class': 'td' }, p.valid ? p.endpoint : E('em', {}, _('invalid: %s').format(p.error))),
 				E('td', { 'class': 'td' }, testLabel(p.active ? { status: 'active' }
 					: (p.test && p.test.status === 'active') ? null : p.test)),

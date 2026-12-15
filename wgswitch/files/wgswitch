@@ -18,6 +18,8 @@ Profiles (.conf files in conf_dir, default /etc/wireguard):
   add <file> [name] [--replace] validate and install a .conf as a profile
   edit <name>                   edit a profile in $EDITOR, validated on save
   remove <name> [--force]       delete a profile (refuses the active one)
+  (profiles named <provider>.<id> come from an installed provider package,
+   e.g. a VPN service's add-on; they can't be added, edited or removed here)
 
 Connection:
   connect <name>                connect (disconnects the current one first)
@@ -33,6 +35,7 @@ Connection:
 Testing:
   test [--bg] [name...]         handshake-test profiles (default: all)
   best                          print the fastest profile from the last test
+  results [--json]              every stored test result, listed profile or not
 
 Kill switch (what happens if the connected tunnel dies):
   killswitch [MODE]                   show or set the mode
@@ -252,6 +255,9 @@ cmd_add() {
     [ -n "$_ca_name" ] || _ca_name=$(basename "$_ca_file")
     _ca_name=$(sanitize_name "$_ca_name")
     valid_name "$_ca_name" || die "cannot make a valid profile name from '$_ca_name'"
+    if _ca_pv=$(provider_of "$_ca_name"); then
+        die "'$_ca_name' would shadow a profile of provider '$_ca_pv' - pick another name"
+    fi
     conf_parse "$_ca_file" || die "cannot read $_ca_file"
     _ca_err=$(conf_validate) || die "$_ca_file is not a usable WireGuard client config: $_ca_err"
     _ca_dst=$(profile_path "$_ca_name")
@@ -269,17 +275,33 @@ cmd_add() {
 cmd_show() {
     load_config
     _cs_n="${1:-}"; valid_name "$_cs_n" || die "usage: wgswitch show <name> [--secrets]"
-    _cs_f=$(profile_path "$_cs_n"); [ -f "$_cs_f" ] || die "no such profile '$_cs_n'"
+    [ "${2:-}" = "--secrets" ] && need_root
+    _cs_tmp=
+    if _cs_pv=$(provider_of "$_cs_n"); then
+        _cs_tmp="$WGS_RUN/show.$$.conf"; _cs_f=$_cs_tmp
+        ( umask 077; : > "$_cs_f" ) || die "cannot create $_cs_f"
+        run_timeout "$PROVIDER_TIMEOUT" "$WGS_PROVIDERS/$_cs_pv" render "${_cs_n#"$_cs_pv".}" "$_cs_f" \
+            || { rm -f "$_cs_f"; die "provider '$_cs_pv' cannot render '$_cs_n'"; }
+    else
+        _cs_f=$(profile_path "$_cs_n"); [ -f "$_cs_f" ] || die "no such profile '$_cs_n'"
+    fi
     if [ "${2:-}" = "--secrets" ]; then
-        need_root; cat "$_cs_f"
+        cat "$_cs_f"
     else
         sed -E 's/^([[:space:]]*(PrivateKey|PresharedKey)[[:space:]]*=).*/\1 (hidden - use --secrets)/I' "$_cs_f"
     fi
+    [ -z "$_cs_tmp" ] || rm -f "$_cs_tmp"
+}
+
+refuse_provider() {  # refuse_provider <name> <verb>
+    _rp_pv=$(provider_of "$1") || return 0
+    die "'$1' comes from provider '$_rp_pv' - $2 it there (e.g. its LuCI page), not with wgswitch"
 }
 
 cmd_edit() {
     need_root; load_config
     _ce_n="${1:-}"; valid_name "$_ce_n" || die "usage: wgswitch edit <name>"
+    refuse_provider "$_ce_n" "change"
     _ce_f=$(profile_path "$_ce_n"); [ -f "$_ce_f" ] || die "no such profile '$_ce_n'"
     _ce_tmp="$WGS_RUN/edit-$_ce_n.conf"
     ( umask 077; cp "$_ce_f" "$_ce_tmp" ) || die "cannot create $_ce_tmp"
@@ -297,6 +319,7 @@ cmd_edit() {
 cmd_remove() {
     need_root; load_config
     _cr_n="${1:-}"; valid_name "$_cr_n" || die "usage: wgswitch remove <name> [--force]"
+    refuse_provider "$_cr_n" "remove"
     _cr_f=$(profile_path "$_cr_n"); [ -f "$_cr_f" ] || die "no such profile '$_cr_n'"
     if [ "$(state_get profile)" = "$_cr_n" ] && [ "$(state_get enabled)" = 1 ] && [ "${2:-}" != "--force" ]; then
         die "'$_cr_n' is the connected profile - disconnect or connect to another one first"
@@ -319,36 +342,49 @@ cmd_list() {
         if ! valid_name "$_cl_n"; then _cl_err="invalid file name (use letters, digits, . _ -)"
         elif ! conf_parse "$_pf"; then _cl_err="unreadable"
         else _cl_err=$(conf_validate) && _cl_err=; fi
-        _cl_act=0; [ "$_cl_n" = "$_cl_cur" ] && [ "$_cl_en" = 1 ] && _cl_act=1
-        _cl_r=$(result_of "$_cl_n")
-        _cl_st=$(printf '%s' "$_cl_r" | cut -f2); _cl_ms=$(printf '%s' "$_cl_r" | cut -f3)
-        _cl_ts=$(printf '%s' "$_cl_r" | cut -f4); _cl_dt=$(printf '%s' "$_cl_r" | cut -f5)
-        # "connected" comes from the live state, never from the results file:
-        # after switching servers the old profile must not still say
-        # connected, nor the new one show its pre-connect handshake time.
-        if [ "$_cl_act" = 1 ]; then
-            _cl_st=active; _cl_dt="connected - see live health"
-        elif [ "$_cl_st" = active ]; then
-            _cl_st=; _cl_ms=; _cl_ts=; _cl_dt=   # stale row from an older version
-        fi
-        _cl_ep=; [ -z "$_cl_err" ] && _cl_ep=$(ep_display "$P_EP_HOST" "$P_EP_PORT")
-        if [ "$_cl_json" = 1 ]; then
-            [ "$_cl_first" = 1 ] || printf ','
-            printf '{"name":"%s","endpoint":"%s","valid":%s,"error":"%s","active":%s,"test":{"status":"%s","ms":%s,"ts":%s,"detail":"%s"}}' \
-                "$(json_str "$_cl_n")" "$(json_str "$_cl_ep")" "$([ -z "$_cl_err" ] && echo true || echo false)" \
-                "$(json_str "$_cl_err")" "$([ "$_cl_act" = 1 ] && echo true || echo false)" \
-                "$(json_str "$_cl_st")" "${_cl_ms:-null}" "${_cl_ts:-null}" "$(json_str "$_cl_dt")"
-        else
-            if [ -n "$_cl_err" ]; then _cl_txt="INVALID: $_cl_err"
-            elif [ "$_cl_st" = ok ]; then _cl_txt="handshake ${_cl_ms} ms"
-            elif [ -n "$_cl_st" ]; then _cl_txt="$_cl_st${_cl_dt:+ ($_cl_dt)}"
-            else _cl_txt="not tested"; fi
-            printf '%s %-32s %-28s %s\n' "$([ "$_cl_act" = 1 ] && echo '*' || echo ' ')" "$_cl_n" "$_cl_ep" "$_cl_txt"
-        fi
-        _cl_first=0
+        list_row file
+    done
+    # The connected provider profile is shown even if its provider stopped listing it.
+    _cl_pp=$(provider_profiles | sort -u)
+    if [ "$_cl_en" = 1 ] && provider_of "$_cl_cur" >/dev/null; then
+        _cl_pp=$(printf '%s\n%s\n' "$_cl_pp" "$_cl_cur" | sed '/^$/d' | sort -u)
+    fi
+    for _cl_n in $_cl_pp; do
+        _cl_err=; profile_load "$_cl_n" || _cl_err=$P_ERR
+        list_row "$(provider_of "$_cl_n")"
     done
     [ "$_cl_json" = 1 ] && printf ']\n'
     return 0
+}
+
+list_row() {  # list_row <source> ; uses _cl_* and P_* from the caller
+    _cl_act=0; [ "$_cl_n" = "$_cl_cur" ] && [ "$_cl_en" = 1 ] && _cl_act=1
+    _cl_r=$(result_of "$_cl_n")
+    _cl_st=$(printf '%s' "$_cl_r" | cut -f2); _cl_ms=$(printf '%s' "$_cl_r" | cut -f3)
+    _cl_ts=$(printf '%s' "$_cl_r" | cut -f4); _cl_dt=$(printf '%s' "$_cl_r" | cut -f5)
+    # "connected" comes from the live state, never from the results file:
+    # after switching servers the old profile must not still say
+    # connected, nor the new one show its pre-connect handshake time.
+    if [ "$_cl_act" = 1 ]; then
+        _cl_st=active; _cl_dt="connected - see live health"
+    elif [ "$_cl_st" = active ]; then
+        _cl_st=; _cl_ms=; _cl_ts=; _cl_dt=   # stale row from an older version
+    fi
+    _cl_ep=; [ -z "$_cl_err" ] && _cl_ep=$(ep_display "$P_EP_HOST" "$P_EP_PORT")
+    if [ "$_cl_json" = 1 ]; then
+        [ "$_cl_first" = 1 ] || printf ','
+        printf '{"name":"%s","source":"%s","endpoint":"%s","valid":%s,"error":"%s","active":%s,"test":{"status":"%s","ms":%s,"ts":%s,"detail":"%s"}}' \
+            "$(json_str "$_cl_n")" "$(json_str "$1")" "$(json_str "$_cl_ep")" "$([ -z "$_cl_err" ] && echo true || echo false)" \
+            "$(json_str "$_cl_err")" "$([ "$_cl_act" = 1 ] && echo true || echo false)" \
+            "$(json_str "$_cl_st")" "${_cl_ms:-null}" "${_cl_ts:-null}" "$(json_str "$_cl_dt")"
+    else
+        if [ -n "$_cl_err" ]; then _cl_txt="INVALID: $_cl_err"
+        elif [ "$_cl_st" = ok ]; then _cl_txt="handshake ${_cl_ms} ms"
+        elif [ -n "$_cl_st" ]; then _cl_txt="$_cl_st${_cl_dt:+ ($_cl_dt)}"
+        else _cl_txt="not tested"; fi
+        printf '%s %-32s %-28s %s\n' "$([ "$_cl_act" = 1 ] && echo '*' || echo ' ')" "$_cl_n" "$_cl_ep" "$_cl_txt"
+    fi
+    _cl_first=0
 }
 
 cmd_status() {
@@ -412,10 +448,28 @@ cmd_test() {
         # shellcheck disable=SC2046
         set -- $(profiles)
     fi
-    [ $# -gt 0 ] || die "no profiles in $CONF_DIR"
-    for _n in "$@"; do valid_name "$_n" && [ -f "$(profile_path "$_n")" ] || die "no such profile '$_n'"; done
+    [ $# -gt 0 ] || die "no profiles in $CONF_DIR and none from providers"
+    for _n in "$@"; do profile_load "$_n" || die "$P_ERR"; done
     if [ "$_ct_bg" = 1 ]; then enqueue test "$@"; return; fi
     ( test_run "$@" )
+}
+
+cmd_results() {
+    load_config
+    if [ "${1:-}" != "--json" ]; then
+        awk -F "$TAB" '{ printf "%-40s %-6s %6s ms  %s\n", $1, $2, ($3 == "" ? "-" : $3), $5 }' "$WGS_RESULTS" 2>/dev/null
+        return 0
+    fi
+    printf '['
+    _cr_first=1
+    [ -f "$WGS_RESULTS" ] && while IFS="$TAB" read -r _cr_n _cr_st _cr_ms _cr_ts _cr_dt; do
+        [ -n "$_cr_n" ] && [ "$_cr_st" != active ] || continue   # 'active': rows from <= 0.1.3
+        [ "$_cr_first" = 1 ] || printf ','
+        printf '{"name":"%s","status":"%s","ms":%s,"ts":%s,"detail":"%s"}' "$(json_str "$_cr_n")" \
+            "$(json_str "$_cr_st")" "${_cr_ms:-null}" "${_cr_ts:-null}" "$(json_str "$_cr_dt")"
+        _cr_first=0
+    done < "$WGS_RESULTS"
+    printf ']\n'
 }
 
 cmd_best() {
@@ -556,6 +610,7 @@ case "$_cmd" in
     status) cmd_status "$@" ;;
     test) cmd_test "$@" ;;
     best) cmd_best ;;
+    results) cmd_results "$@" ;;
     killswitch|ks) cmd_killswitch "$@" ;;
     daemon) cmd_daemon ;;
     version|--version) echo "wgswitch $WGS_VERSION" ;;

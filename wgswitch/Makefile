@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=wgswitch
-PKG_VERSION:=0.1.4
+PKG_VERSION:=0.2.0
 PKG_RELEASE:=1
 
 PKG_MAINTAINER:=Mateus <mateusrdp@users.noreply.github.com>
@@ -36,7 +36,7 @@ define Build/Compile
 endef
 
 define Package/wgswitch/install
-	$(INSTALL_DIR) $(1)/usr/sbin $(1)/usr/lib/wgswitch $(1)/etc/init.d \
+	$(INSTALL_DIR) $(1)/usr/sbin $(1)/usr/lib/wgswitch $(1)/usr/lib/wgswitch/providers $(1)/etc/init.d \
 		$(1)/etc/config $(1)/lib/upgrade/keep.d $(1)/etc/wireguard
 	$(INSTALL_BIN) ./files/wgswitch $(1)/usr/sbin/wgswitch
 	$(SED) 's/@VERSION@/$(PKG_VERSION)-r$(PKG_RELEASE)/' $(1)/usr/sbin/wgswitch

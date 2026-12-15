@@ -48,6 +48,31 @@ EOF
     chmod +x "$FAKE/hook.sh"
 }
 
+# mkprovider <name>: a provider that lists $FAKE/prov-<name>/list and renders
+# $FAKE/prov-<name>/<id>.conf. It logs the target file's mode at render time.
+mkprovider() {
+    mkdir -p "$FAKE/providers" "$FAKE/prov-$1"; : > "$FAKE/prov-$1/list"
+    {
+        printf '#!/bin/sh\nd="%s"\nlog="%s"\n' "$FAKE/prov-$1" "$FAKE/log/calls"
+        cat <<'PROVIDER'
+case "$1" in
+    list) cat "$d/list" ;;
+    render)
+        [ -f "$d/$2.conf" ] || { echo "unknown server $2" >&2; exit 1; }
+        echo "render $2 mode=$(stat -c %a "$3")" >> "$log"
+        cat "$d/$2.conf" > "$3" ;;
+    *) exit 2 ;;
+esac
+PROVIDER
+    } > "$FAKE/providers/$1"
+    chmod +x "$FAKE/providers/$1"
+}
+# provserver <provider> <id> <endpoint-host> [unlisted]: a server the provider can render
+provserver() {
+    mv "$(mkconf "$2" "$3")" "$FAKE/prov-$1/$2.conf"
+    [ "${4:-}" = unlisted ] || printf '%s\n' "$2" >> "$FAKE/prov-$1/list"
+}
+
 # mkconf <name> <endpoint-host> [extra lines...]
 mkconf() {
     _n=$1; _h=$2; shift 2
@@ -70,6 +95,7 @@ unreach() { grep -v "^$1 " "$FAKE/net/reachable" > "$FAKE/net/r.tmp"; mv "$FAKE/
 W() {  # run wgswitch; output in $OUT, status in $RC
     OUT=$(PATH="$SHIMS:$BBDIR:/usr/bin:/bin" WGSWITCH_LIB="$ROOT/wgswitch/files/lib.sh" \
         WGSWITCH_RUN="$FAKE/run" WGSWITCH_STATE="$FAKE/state" WGSWITCH_ETC="$FAKE/etc" WGSWITCH_TEST=1 \
+        WGSWITCH_PROVIDERS="$FAKE/providers" \
         "$BB" ash "$ROOT/wgswitch/files/wgswitch" "$@" 2>&1); RC=$?
 }
 U() { PATH="$SHIMS:$PATH" uci "$@"; }
@@ -398,6 +424,55 @@ U set wgswitch.main.interface=wg_test
 W add "$(mkconf A 10.0.0.1)" A; W connect A; rc 0
 eq "$(U get network.wg_test_peer)" wireguard_wg_test; eq "$(U get network.wg_test_def4_lo.interface)" wg_test
 U set 'wgswitch.main.interface=bad;name'; W status; rc 1
+
+t "providers: listed profiles appear, connect, test, keys stay off stdout"
+setup; reach 10.0.0.1; reach 10.0.0.5 50; reach 10.0.0.6 80
+mkprovider acme
+provserver acme ch-1 10.0.0.5; provserver acme de-2 10.0.0.6 unlisted
+W add "$(mkconf A 10.0.0.1)" A
+W list --json; rc 0
+printf '%s' "$OUT" | jq -e 'map(.name) == ["A","acme.ch-1"] and (map(select(.name=="acme.ch-1"))[0] | .source == "acme" and .valid and .endpoint == "10.0.0.5:51820") and (map(select(.name=="A"))[0].source == "file")' >/dev/null \
+    && ok || bad "list: $OUT"
+priv=$(sed -n 's/^PrivateKey = //p' "$FAKE/prov-acme/ch-1.conf")
+hasnt "$OUT" "$priv" "(list)"
+W connect acme.ch-1; rc 0; has "$OUT" "connected to 'acme.ch-1'"
+eq "$(U get network.vpn_peer.endpoint_host)" 10.0.0.5; eq "$(U get wgswitch.state.profile)" acme.ch-1
+hasnt "$OUT" "$priv" "(connect)"; hasnt "$(cat "$FAKE/log/syslog")" "$priv" "(syslog)"
+has "$(cat "$FAKE/log/calls")" "render ch-1 mode=600" "(render target must be created 0600)"
+ls "$FAKE/run"/render.* >/dev/null 2>&1 && bad "rendered config left in the run dir" || ok
+# an unlisted id is still usable on request, and its result is visible
+W test acme.de-2; rc 0; has "$OUT" "acme.de-2	ok"
+W results --json; rc 0
+printf '%s' "$OUT" | jq -e 'map(select(.name=="acme.de-2"))[0].status == "ok"' >/dev/null && ok || bad "results: $OUT"
+W list --json; printf '%s' "$OUT" | jq -e 'map(.name) | index("acme.de-2") == null' >/dev/null && ok || bad "unlisted id must not be listed: $OUT"
+# default test set = files + listed provider profiles (the connected one is skipped)
+W test; has "$OUT" "A	ok"; has "$OUT" "acme.ch-1	active"; hasnt "$OUT" "acme.de-2"
+W show acme.ch-1; rc 0; hasnt "$OUT" "$priv"; has "$OUT" "(hidden"
+W show acme.ch-1 --secrets; has "$OUT" "$priv"
+ls "$FAKE/run"/show.* >/dev/null 2>&1 && bad "show left a rendered config behind" || ok
+
+t "providers: what a provider owns can't be changed here; failures are explained"
+setup; reach 10.0.0.5
+mkprovider acme; provserver acme ch-1 10.0.0.5
+W remove acme.ch-1; rc 1; has "$OUT" "comes from provider 'acme'"
+W edit acme.ch-1; rc 1; has "$OUT" "comes from provider 'acme'"
+W add "$(mkconf X 10.0.0.9)" acme.x; rc 1; has "$OUT" "shadow"
+W connect acme.nope; rc 1; has "$OUT" "unknown server nope"
+W test acme.nope; rc 1; has "$OUT" "unknown server nope"
+# a dotted name with no such provider is an ordinary file profile
+W add "$(mkconf Y 10.0.0.5)" my.server; rc 0; W connect my.server; rc 0
+# the connected provider profile stays visible after the provider stops listing it
+W connect acme.ch-1; rc 0; : > "$FAKE/prov-acme/list"
+W list --json; printf '%s' "$OUT" | jq -e 'map(select(.name=="acme.ch-1"))[0].active' >/dev/null && ok || bad "connected provider profile vanished: $OUT"
+
+t "providers: kill switch fails over to a provider profile"
+setup; reach 10.0.0.5; reach 10.0.0.6 20
+mkprovider acme; provserver acme ch-1 10.0.0.5; provserver acme ch-2 10.0.0.6
+W connect acme.ch-1; W killswitch fastest-block; rc 0
+kill_live 10.0.0.5
+WGSWITCH_DAEMON_LOOPS=3 W daemon
+eq "$(U get wgswitch.state.profile)" acme.ch-2 "(failover target)"
+eq "$(U get network.vpn_peer.endpoint_host)" 10.0.0.6
 
 echo
 echo "passed: $PASS  failed: $FAIL"
