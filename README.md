@@ -93,7 +93,9 @@ after the handshake. It exits 4 if the handshake works but nothing comes back.
 
 `connect`, `reconnect`, `disconnect` and `test` accept `--bg` to hand the
 job to the background service (that's what LuCI does, so a slow connect is
-never cut off by the web UI's request timeout).
+never cut off by the web UI's request timeout). `test --bg` only checks
+that the names exist; a server whose config can't be built is recorded as
+failed, with the reason, in `results`.
 
 ## How the server test works
 

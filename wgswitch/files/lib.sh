@@ -155,11 +155,19 @@ nap() {
 
 # run_timeout <seconds> <cmd...> : runs cmd, kills it after N seconds.
 # Returns cmd's status, or 124 on timeout.
+# The watchdog must not hold the caller's stdout/stderr: $(...), pipes and
+# rpcd (every LuCI exec) wait until all writers have closed them, so a
+# watchdog sleep holding them made each call last the full timeout (0.2.0
+# and earlier). Stopping the watchdog also ends its sleep.
 run_timeout() {
     _rt_s="$1"; shift
     "$@" &
     _rt_pid=$!
-    ( sleep "$_rt_s"; kill "$_rt_pid" 2>/dev/null ) &
+    (
+        trap 'kill "$_rt_sl" 2>/dev/null; exit 0' TERM
+        sleep "$_rt_s" & _rt_sl=$!
+        wait "$_rt_sl" && kill "$_rt_pid" 2>/dev/null
+    ) </dev/null >/dev/null 2>&1 &
     _rt_w=$!
     wait "$_rt_pid"; _rt_rc=$?
     if kill -0 "$_rt_w" 2>/dev/null; then
@@ -184,6 +192,12 @@ sanitize_name() {
     printf '%s' "$1" | sed 's/\.conf$//; s/[^A-Za-z0-9._-]/_/g; s/^\.*//' | cut -c1-64
 }
 profile_path() { printf '%s/%s.conf' "$CONF_DIR" "$1"; }
+# The profile exists (a .conf file, or a provider that is installed), without
+# rendering it.
+profile_exists() {
+    valid_name "$1" || return 1
+    provider_of "$1" >/dev/null || [ -f "$(profile_path "$1")" ]
+}
 
 # ---------------------------------------------------------------------------
 # .conf parsing (wg-quick format). Sets P_* variables. Never echoes secrets.

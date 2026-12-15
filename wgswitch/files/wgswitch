@@ -449,8 +449,14 @@ cmd_test() {
         set -- $(profiles)
     fi
     [ $# -gt 0 ] || die "no profiles in $CONF_DIR and none from providers"
+    if [ "$_ct_bg" = 1 ]; then
+        # Names only, so LuCI's call returns at once even for a whole
+        # country: the service builds each config and records a server it
+        # can't build as failed.
+        for _n in "$@"; do profile_exists "$_n" || die "no such profile '$_n'"; done
+        enqueue test "$@"; return
+    fi
     for _n in "$@"; do profile_load "$_n" || die "$P_ERR"; done
-    if [ "$_ct_bg" = 1 ]; then enqueue test "$@"; return; fi
     ( test_run "$@" )
 }
 
@@ -462,13 +468,16 @@ cmd_results() {
     fi
     printf '['
     _cr_first=1
-    [ -f "$WGS_RESULTS" ] && while IFS="$TAB" read -r _cr_n _cr_st _cr_ms _cr_ts _cr_dt; do
+    # Tab is whitespace to read, so an empty field (no ms for a failed test)
+    # would collapse and shift the rest: split on a non-whitespace byte.
+    _cr_us=$(printf '\037')
+    [ -f "$WGS_RESULTS" ] && tr "$TAB" "$_cr_us" < "$WGS_RESULTS" | while IFS="$_cr_us" read -r _cr_n _cr_st _cr_ms _cr_ts _cr_dt; do
         [ -n "$_cr_n" ] && [ "$_cr_st" != active ] || continue   # 'active': rows from <= 0.1.3
         [ "$_cr_first" = 1 ] || printf ','
         printf '{"name":"%s","status":"%s","ms":%s,"ts":%s,"detail":"%s"}' "$(json_str "$_cr_n")" \
             "$(json_str "$_cr_st")" "${_cr_ms:-null}" "${_cr_ts:-null}" "$(json_str "$_cr_dt")"
         _cr_first=0
-    done < "$WGS_RESULTS"
+    done
     printf ']\n'
 }
 
