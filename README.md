@@ -197,9 +197,13 @@ secret-guard hook). `setup-claude.sh` (repo owner, once) protects `main`,
 turns on GitHub secret scanning and sets the repo up for Claude Code.
 
 CI (`.github/workflows/build.yml`) runs the secret scan over the whole
-history, shellcheck, both test suites, and an OpenWrt 25.12 SDK build. A
-`v*` tag also publishes a GitHub Release and the signed feed on GitHub
-Pages. **Never commit `.conf` files, keys or credentials.** The pre-commit
+history, shellcheck, both test suites, and an OpenWrt 25.12 SDK build.
+
+To release, first bump `PKG_VERSION` in both Makefiles. Then go to
+**Actions > release > Run workflow** on `main`. It refuses a version that
+was already released, runs the full CI, and only if that passes tags
+`vX.Y.Z`, publishes the GitHub Release and updates the signed feed on
+GitHub Pages. Pushing a `v*` tag by hand does the same. **Never commit `.conf` files, keys or credentials.** The pre-commit
 hook (`git config core.hooksPath .githooks`) and CI both refuse them.
 
 License: GPL-2.0-only.

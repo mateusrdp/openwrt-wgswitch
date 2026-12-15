@@ -1,0 +1,56 @@
+name: release
+
+# One click: Actions > release > Run workflow (on main).
+# Releases the version in the Makefiles (bump PKG_VERSION in both, in the
+# PR that changes the code). It refuses if that version was already
+# released, then runs the full build workflow - checks, integration test,
+# build - and only if all of it passes creates the tag vX.Y.Z on that
+# commit, the GitHub Release and the updated apk feed.
+#
+# Why call build.yml instead of pushing a tag: a tag created with the
+# workflow's own token does not trigger other workflows.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Version to release
+        id: version
+        run: |
+          fail() { echo "::error::$*"; exit 1; }
+          [ "$GITHUB_REF" = refs/heads/main ] || fail "run the release workflow on main (got $GITHUB_REF)"
+          v=$(sed -n 's/^PKG_VERSION:=//p' wgswitch/Makefile)
+          l=$(sed -n 's/^PKG_VERSION:=//p' luci-app-wgswitch/Makefile)
+          [ -n "$v" ] || fail "no PKG_VERSION in wgswitch/Makefile"
+          [ "$v" = "$l" ] || fail "PKG_VERSION differs: wgswitch $v, luci-app-wgswitch $l - make them the same"
+          printf '%s' "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || fail "PKG_VERSION '$v' is not X.Y.Z"
+          tag="v$v"
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            fail "$tag is already released - bump PKG_VERSION in both Makefiles (in a PR) first"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Releasing **$tag** from \`${GITHUB_SHA}\`" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: prepare
+    uses: ./.github/workflows/build.yml
+    with:
+      release_tag: ${{ needs.prepare.outputs.tag }}
+    secrets: inherit
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
