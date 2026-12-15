@@ -474,6 +474,35 @@ WGSWITCH_DAEMON_LOOPS=3 W daemon
 eq "$(U get wgswitch.state.profile)" acme.ch-2 "(failover target)"
 eq "$(U get network.vpn_peer.endpoint_host)" 10.0.0.6
 
+t "run_timeout: returns with the command, holds no output open, leaves no sleep (0.2.0 held it for the full timeout)"
+setup
+RT() { PATH="$SHIMS:$BBDIR:/usr/bin:/bin" "$BB" ash -c ". '$ROOT/wgswitch/files/lib.sh'; $1"; }
+t0=$(date +%s); out=$(RT 'run_timeout 37 echo hi'); el=$(( $(date +%s) - t0 ))
+eq "$out" hi; [ "$el" -lt 3 ] && ok || bad "\$(run_timeout) took ${el}s"
+t0=$(date +%s); out=$(RT 'run_timeout 37 echo hi | cat'); el=$(( $(date +%s) - t0 ))
+eq "$out" hi; [ "$el" -lt 3 ] && ok || bad "run_timeout | cat took ${el}s"
+sleep 1; pgrep -f 'sleep 37' >/dev/null && bad "watchdog sleep left running" || ok
+t0=$(date +%s); RT 'run_timeout 1 sleep 30; echo rc=$?' > "$FAKE/rt.out"; el=$(( $(date +%s) - t0 ))
+eq "$(cat "$FAKE/rt.out")" "rc=124" "(timeout still kills)"; [ "$el" -lt 5 ] && ok || bad "timeout took ${el}s"
+
+t "providers: list and test --bg answer at once (LuCI waits for the output to close)"
+setup; reach 10.0.0.5
+mkprovider acme; provserver acme ch-1 10.0.0.5
+t0=$(date +%s); W list --json; el=$(( $(date +%s) - t0 ))
+rc 0; [ "$el" -lt 4 ] && ok || bad "list took ${el}s"
+( trap '' USR1; sleep 30 ) & DUMMY=$!
+echo "$DUMMY" > "$FAKE/run/daemon.pid"; : > "$FAKE/log/calls"
+t0=$(date +%s); W test --bg acme.ch-1 acme.gone; el=$(( $(date +%s) - t0 ))
+rc 0; [ "$el" -lt 4 ] && ok || bad "test --bg took ${el}s"
+hasnt "$(cat "$FAKE/log/calls")" "render" "(test --bg checks names only)"
+W test --bg nosuch; rc 1; has "$OUT" "no such profile 'nosuch'"
+W test --bg nope.x; rc 1; has "$OUT" "no such profile 'nope.x'"
+kill "$DUMMY" 2>/dev/null; rm -f "$FAKE/run/daemon.pid"
+WGSWITCH_DAEMON_LOOPS=2 W daemon
+W results --json
+printf '%s' "$OUT" | jq -e '(map(select(.name=="acme.ch-1"))[0].status == "ok") and (map(select(.name=="acme.gone"))[0] | .status == "fail" and .ms == null and (.detail | test("unknown server gone")))' >/dev/null \
+    && ok || bad "queued results: $OUT"
+
 echo
 echo "passed: $PASS  failed: $FAIL"
 [ "$FAIL" = 0 ]
