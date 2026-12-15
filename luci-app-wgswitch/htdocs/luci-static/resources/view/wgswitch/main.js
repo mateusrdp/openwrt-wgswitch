@@ -143,7 +143,8 @@ return view.extend({
 			return E('tr', { 'class': 'tr' + (p.active ? ' cbi-rowstyle-2' : '') }, [
 				E('td', { 'class': 'td' }, p.active ? E('strong', {}, '%s ✓'.format(p.name)) : p.name),
 				E('td', { 'class': 'td' }, p.valid ? p.endpoint : E('em', {}, _('invalid: %s').format(p.error))),
-				E('td', { 'class': 'td' }, testLabel(p.test)),
+				E('td', { 'class': 'td' }, testLabel(p.active ? { status: 'active' }
+					: (p.test && p.test.status === 'active') ? null : p.test)),
 				E('td', { 'class': 'td cbi-section-actions' }, E('div', {}, btns))
 			]);
 		});
@@ -363,7 +364,7 @@ return view.extend({
 		o = s.option(form.Value, 'failover_candidates', _('Servers tested on failover'));
 		o.datatype = 'range(1,100)'; o.placeholder = '5';
 		o = s.option(form.Value, 'hook', _('Hook script'),
-			_('Optional executable, run with <code>connect</code> after connecting from a disconnected state and with <code>disconnect</code> before disconnecting.'));
+			_('Optional executable, run with <code>connect</code> after every connect (switching servers included) and with <code>disconnect</code> before disconnecting, and once with the current state when the service starts. It should be safe to run twice.'));
 		o.placeholder = '/etc/wgswitch/hook.sh';
 
 		poll.add(function() { return self.refresh(); }, POLL_SECONDS);

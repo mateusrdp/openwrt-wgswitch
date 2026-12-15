@@ -553,7 +553,9 @@ probe_one() {
     case "$_po_res" in ok*) return 0 ;; *) return 1 ;; esac
 }
 
-# results file: name \t status(ok|fail|active) \t ms \t epoch \t detail
+# results file: name \t status(ok|fail) \t ms \t epoch \t detail
+# ("connected" is never stored: it is live state, which `list` adds itself.
+# Files written by 0.1.0-0.1.3 may still hold old 'active' rows.)
 results_put() {  # results_put <name> <status> <ms> <detail>
     _rp_line="$1$TAB$2$TAB$3$TAB$(now)$TAB$4"
     { awk -F "$TAB" -v n="$1" '$1 != n' "$WGS_RESULTS" 2>/dev/null; printf '%s\n' "$_rp_line"; } > "$WGS_RESULTS.tmp" \
@@ -569,7 +571,11 @@ ranked() {
         if [ -z "$_r" ]; then printf '1 0 %s\n' "$_n"
         else
             _st=$(printf '%s' "$_r" | cut -f2); _ms=$(printf '%s' "$_r" | cut -f3)
-            case "$_st" in ok|active) printf '0 %s %s\n' "${_ms:-0}" "$_n" ;; *) printf '2 0 %s\n' "$_n" ;; esac
+            case "$_st" in
+                ok) printf '0 %s %s\n' "${_ms:-0}" "$_n" ;;
+                active) printf '1 0 %s\n' "$_n" ;;   # old file: never measured, so untested
+                *) printf '2 0 %s\n' "$_n" ;;
+            esac
         fi
     done | sort -k1,1n -k2,2n | awk '{ print $3 }'
 }
@@ -590,7 +596,8 @@ test_run() {  # run it in a subshell: ( test_run a b c ) - it sets traps
         if profile_load "$_n" && [ -n "$_tr_live" ] && [ "$P_PUB" = "$_tr_live" ] && [ "$_n" = "$(state_get profile)" ]; then
             # Never probe the server we are connected to: the same key from a
             # second socket would make the server roam our live session.
-            results_put "$_n" active "" "connected - see live health"
+            # Its stored result is left alone (it was measured before we
+            # connected); `list` shows it as connected while it is.
             printf '%s\tactive\n' "$_n"
         else
             # shellcheck disable=SC2046

@@ -365,6 +365,33 @@ W disconnect; : > "$FAKE/log/calls"
 WGSWITCH_DAEMON_LOOPS=1 W daemon
 eq "$(sed -n 1p "$FAKE/log/calls")" "hook disconnect profile=A iface=vpn" "(disconnected -> disconnect)"
 
+t "list: 'connected' follows the live state after switching servers"
+setup; reach 10.0.0.1 0; reach 10.0.0.2 0
+W add "$(mkconf A 10.0.0.1)" A; W add "$(mkconf B 10.0.0.2)" B
+W test B; W connect A; W test     # A is connected (not probed), B gets measured
+W connect B
+W list --json
+a=$(printf '%s' "$OUT" | python3 -c 'import json,sys; print([p for p in json.load(sys.stdin) if p["name"]=="A"][0]["test"]["status"])')
+b=$(printf '%s' "$OUT" | python3 -c 'import json,sys; d=[p for p in json.load(sys.stdin) if p["name"]=="B"][0]; print(d["active"], d["test"]["status"])')
+[ "$a" != active ] && ok || bad "A still shows connected after switching to B"
+eq "$b" "True active" "(B is connected now - not its old handshake time)"
+W list; has "$OUT" "* B"; hasnt "$(printf '%s\n' "$OUT" | grep ' A ')" "active"
+
+t "test: the connected server's earlier measurement is kept, not overwritten"
+setup; reach 10.0.0.1 0; reach 10.0.0.2 0
+W add "$(mkconf A 10.0.0.1)" A; W add "$(mkconf B 10.0.0.2)" B
+W test A; before=$(cut -f1-3 "$FAKE/state/results" | grep '^A')
+W connect A; W test
+eq "$(cut -f1-3 "$FAKE/state/results" | grep '^A')" "$before"
+
+t "list: old 'active' rows from earlier versions are ignored"
+setup; reach 10.0.0.1 0
+W add "$(mkconf A 10.0.0.1)" A
+printf 'A\tactive\t\t1\tconnected - see live health\n' > "$FAKE/state/results"
+W list --json
+has "$OUT" '"status":""'; hasnt "$OUT" '"status":"active"'
+W list; has "$OUT" "not tested"
+
 t "interface name is configurable"
 setup; reach 10.0.0.1
 U set wgswitch.main.interface=wg_test
