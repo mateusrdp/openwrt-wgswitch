@@ -18,6 +18,9 @@ WGS_RESULTS="$WGS_STATE/results"
 WGS_HEALTH="$WGS_STATE/health"
 WGS_PROGRESS="$WGS_STATE/test.progress"
 WGS_EPCACHE="$WGS_ETC/endpoints.cache"
+# Profile providers: executables installed by other packages (see README,
+# "Profile providers"). A provider profile is named <provider>.<id>.
+WGS_PROVIDERS="${WGSWITCH_PROVIDERS:-/usr/lib/wgswitch/providers}"
 TAB=$(printf '\t')
 
 # ---------------------------------------------------------------------------
@@ -89,6 +92,7 @@ load_config() {
     FWMARK=$(cfg fwmark 0x5157)
     PROBE_TABLE=$(cfg probe_table 5157)
     PROBE_PRIO=$(cfg probe_rule_priority 5157)
+    PROVIDER_TIMEOUT=$(cfg provider_timeout 10)
 
     case "$IFACE" in
         ''|*[!A-Za-z0-9_]*) die "invalid interface name '$IFACE' (letters, digits, _ only)" ;;
@@ -98,7 +102,7 @@ load_config() {
     [ "$PROBE_IF" != "$IFACE" ] || die "probe_interface must differ from interface"
     KILLSWITCH=$(ks_mode "$KILLSWITCH") || { log_warn "unknown killswitch mode, using fastest-block"; KILLSWITCH=fastest-block; }
     case "$ROUTE_MODE" in split|allowed_ips|none) ;; *) log_warn "unknown route_mode '$ROUTE_MODE', using split"; ROUTE_MODE='split' ;; esac
-    for _v in INTERVAL FAIL_THRESHOLD HS_MAX CONNECT_TIMEOUT PROBE_TIMEOUT FAILOVER_CANDIDATES HOOK_TIMEOUT PROBE_TABLE PROBE_PRIO; do
+    for _v in INTERVAL FAIL_THRESHOLD HS_MAX CONNECT_TIMEOUT PROBE_TIMEOUT FAILOVER_CANDIDATES HOOK_TIMEOUT PROBE_TABLE PROBE_PRIO PROVIDER_TIMEOUT; do
         eval "_x=\$$_v"
         # shellcheck disable=SC2154
         is_uint "$_x" || die "option for $_v must be a whole number (got '$_x')"
@@ -269,14 +273,62 @@ conf_validate() {
     return 0
 }
 
+# ---------------------------------------------------------------------------
+# profile providers. Contract (a provider is any executable in $WGS_PROVIDERS):
+#   <provider> list               ids it offers for tests and failover, one per
+#                                 line (valid_name characters)
+#   <provider> render <id> <file> write that id's wg-quick config into <file>,
+#                                 which wgswitch created empty, 0600, on tmpfs;
+#                                 exit non-zero with a reason on stderr if it
+#                                 can't. Keys never travel over stdout.
+# Any id the provider can render is usable (connect/test), listed or not.
+# ---------------------------------------------------------------------------
+providers() {  # installed provider names
+    for _pv in "$WGS_PROVIDERS"/*; do
+        [ -f "$_pv" ] && [ -x "$_pv" ] || continue
+        _pv=${_pv##*/}
+        case "$_pv" in ''|*[!A-Za-z0-9_-]*) continue ;; esac
+        printf '%s\n' "$_pv"
+    done
+}
+provider_of() {  # provider_of <profile> -> provider name, if it is a provider profile
+    case "$1" in *.*) ;; *) return 1 ;; esac
+    _po_p=${1%%.*}
+    case "$_po_p" in ''|*[!A-Za-z0-9_-]*) return 1 ;; esac
+    [ -f "$WGS_PROVIDERS/$_po_p" ] && [ -x "$WGS_PROVIDERS/$_po_p" ] || return 1
+    printf '%s' "$_po_p"
+}
+provider_profiles() {  # every listed provider profile, as <provider>.<id>
+    for _pp in $(providers); do
+        run_timeout "$PROVIDER_TIMEOUT" "$WGS_PROVIDERS/$_pp" list 2>/dev/null | while read -r _pp_id; do
+            valid_name "$_pp.$_pp_id" && printf '%s.%s\n' "$_pp" "$_pp_id"
+        done
+    done
+}
+
 # profile_load <name>: parse + validate; sets P_* (and P_ERR on failure).
 # Must NOT be called inside $(...) - that would lose the P_* variables.
 profile_load() {
     P_ERR=
     valid_name "$1" || { P_ERR="invalid profile name '$1'"; return 1; }
-    _pl_f=$(profile_path "$1")
-    [ -f "$_pl_f" ] || { P_ERR="no such profile '$1' ($_pl_f)"; return 1; }
-    conf_parse "$_pl_f" || { P_ERR="cannot read $_pl_f"; return 1; }
+    if _pl_pv=$(provider_of "$1"); then
+        # Rendered into a private tmpfs file, parsed, removed straight away.
+        _pl_f="$WGS_RUN/render.$$.conf"
+        ( umask 077; : > "$_pl_f" ) || { P_ERR="cannot create $_pl_f"; return 1; }
+        if ! run_timeout "$PROVIDER_TIMEOUT" "$WGS_PROVIDERS/$_pl_pv" render "${1#"$_pl_pv".}" "$_pl_f" \
+                2> "$WGS_RUN/render.$$.err"; then
+            P_ERR="provider '$_pl_pv' cannot render '${1#"$_pl_pv".}': $(head -n1 "$WGS_RUN/render.$$.err" 2>/dev/null)"
+            rm -f "$_pl_f" "$WGS_RUN/render.$$.err"; return 1
+        fi
+        rm -f "$WGS_RUN/render.$$.err"
+        conf_parse "$_pl_f"; _pl_rc=$?
+        rm -f "$_pl_f"
+        [ "$_pl_rc" = 0 ] || { P_ERR="provider '$_pl_pv' wrote an unreadable config"; return 1; }
+    else
+        _pl_f=$(profile_path "$1")
+        [ -f "$_pl_f" ] || { P_ERR="no such profile '$1' ($_pl_f)"; return 1; }
+        conf_parse "$_pl_f" || { P_ERR="cannot read $_pl_f"; return 1; }
+    fi
     P_ERR=$(conf_validate) || return 1
     P_ERR=
     return 0
@@ -286,12 +338,16 @@ ep_display() {  # ep_display <host> <port> -> host:port, [v6]:port
     case "$1" in *:*) printf '[%s]:%s' "$1" "$2" ;; *) printf '%s:%s' "$1" "$2" ;; esac
 }
 
-profiles() {  # list valid-named profile names, sorted
+file_profiles() {  # valid-named .conf files in conf_dir, sorted
     for _pf in "$CONF_DIR"/*.conf; do
         [ -f "$_pf" ] || continue
         _pn=${_pf##*/}; _pn=${_pn%.conf}
         valid_name "$_pn" && printf '%s\n' "$_pn"
     done | sort
+}
+profiles() {  # every profile for tests and failover: files, then providers' lists
+    file_profiles
+    provider_profiles | sort -u
 }
 
 # ---------------------------------------------------------------------------

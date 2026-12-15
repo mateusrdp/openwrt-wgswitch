@@ -18,6 +18,9 @@ switch. Comes as a CLI and a LuCI page (**Network › VPN**).
 - **Kill switch** with four modes: `block`, `fastest-block` (default), `fastest-direct` or `direct`.
 - **Optional hook** for multi-router setups, e.g. telling another router to
   start or stop sending traffic to this one.
+- **Profile providers**: another package (e.g. a VPN service's add-on) can
+  supply profiles itself, so its whole server list is usable without
+  `.conf` files. See [Profile providers](#profile-providers).
 
 Requires OpenWrt 25.12 or newer (apk). Pulls in `wireguard-tools`,
 `kmod-wireguard` and `ip-full`. The packages are architecture-independent.
@@ -81,6 +84,7 @@ wgswitch reconnect | disconnect
 wgswitch status [--json]               server, handshake age, RTT, loss, state
 wgswitch test [name...]                handshake-test profiles (default: all)
 wgswitch best                          fastest from the last test
+wgswitch results [--json]              every stored test result, listed profile or not
 wgswitch killswitch [block|fastest-block|fastest-direct|direct]
 ```
 
@@ -152,6 +156,26 @@ behind another router, which has to start or stop routing clients to it:
 exec ssh -i /etc/wgswitch/hook_key -y root@192.168.1.1 "$1"   # forced-command key on the other router
 ```
 
+## Profile providers
+
+A package can supply profiles by installing an executable in
+`/usr/lib/wgswitch/providers/<name>` (letters, digits, `_`, `-`). Its
+profiles are called `<name>.<id>` and work like any other: connect, test,
+health checks, kill switch, hook. `edit`, `remove` and `add` refuse them;
+they're managed by the provider (in LuCI, they show "(from <name>)").
+
+The provider answers two commands:
+
+| command | does |
+|---|---|
+| `list` | prints the ids to offer, one per line: the profiles shown in `list`, tested by a plain `test` and considered for kill-switch failover |
+| `render <id> <file>` | writes that id's wg-quick config into `<file>`, which wgswitch has created empty, mode 600, on tmpfs and deletes right after reading; exits non-zero with a reason on stderr if it can't |
+
+Any id the provider can render is usable, listed or not, e.g.
+`wgswitch test <name>.<id>`. Keys never pass through stdout. A provider gets
+`provider_timeout` seconds per call. `wgswitch results --json` shows the
+test results of unlisted ids too, so a provider's own UI can display them.
+
 ## Configuration (`/etc/config/wgswitch`)
 
 | option | default | |
@@ -168,6 +192,7 @@ exec ssh -i /etc/wgswitch/hook_key -y root@192.168.1.1 "$1"   # forced-command k
 | `probe_timeout` | `7` | per-server test timeout (above 5 s, so cookie replies register as slow, not dead) |
 | `failover_candidates` | `5` | servers tested by `fastest` |
 | `hook`, `hook_timeout` | - , `90` | see [Hook](#hook) |
+| `provider_timeout` | `10` | seconds a [profile provider](#profile-providers) may take per call |
 | `probe_interface`, `fwmark`, `probe_table`, `probe_rule_priority` | `wgsprobe`, `0x5157`, `5157`, `5157` | change only if they clash |
 
 `/etc/wireguard/` and `/etc/wgswitch/` are kept across sysupgrade.

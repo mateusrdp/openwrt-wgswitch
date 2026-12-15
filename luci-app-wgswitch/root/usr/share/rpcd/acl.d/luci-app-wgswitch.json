@@ -4,7 +4,8 @@
 		"read": {
 			"file": {
 				"/usr/sbin/wgswitch status --json": [ "exec" ],
-				"/usr/sbin/wgswitch list --json": [ "exec" ]
+				"/usr/sbin/wgswitch list --json": [ "exec" ],
+				"/usr/sbin/wgswitch results --json": [ "exec" ]
 			},
 			"uci": [ "wgswitch" ]
 		},
