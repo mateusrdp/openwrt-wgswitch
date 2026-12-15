@@ -1,9 +1,12 @@
 name: build
 
 # checks + integration test + .apk build on every push and PR.
-# On a tag (v*): also a GitHub Release with the .apk files, and the signed
-# apk feed published to GitHub Pages:
-#   https://<owner>.github.io/<repo>/packages.adb
+# Releasing (a GitHub Release with the .apk files, and the signed apk feed
+# on GitHub Pages: https://<owner>.github.io/<repo>/packages.adb) happens
+#   - when the release workflow calls this one (Actions > release > Run
+#     workflow): release_tag is set, and the Release step creates the tag
+#     on the commit that was just tested and built, or
+#   - when a v* tag is pushed by hand.
 
 on:
   push:
@@ -11,6 +14,12 @@ on:
     tags: [ 'v*' ]
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      release_tag:
+        description: 'vX.Y.Z to release (set by release.yml)'
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -18,6 +27,8 @@ permissions:
 env:
   OPENWRT_VERSION: 25.12.6
   OPENWRT_SERIES: '25.12'
+  # The tag being released, or empty for an ordinary build.
+  RELEASE_TAG: ${{ inputs.release_tag || (startsWith(github.ref, 'refs/tags/') && github.ref_name || '') }}
 
 jobs:
   checks:
@@ -87,8 +98,8 @@ jobs:
           done
           echo "::error::no ghcr.io/openwrt/sdk image found for ${OPENWRT_VERSION}"; exit 1
 
-      - name: Signing key sanity (tags only)
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: Signing key sanity (releases only)
+        if: env.RELEASE_TAG != ''
         env:
           APK_SIGN_KEY: ${{ secrets.APK_SIGN_KEY }}
         run: |
@@ -127,7 +138,7 @@ jobs:
           if-no-files-found: ignore
 
   release:
-    if: startsWith(github.ref, 'refs/tags/')
+    if: inputs.release_tag != '' || startsWith(github.ref, 'refs/tags/')
     needs: [ build, integration ]
     runs-on: ubuntu-24.04
     permissions:
@@ -141,10 +152,12 @@ jobs:
       - name: GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${GITHUB_REF_NAME}" dist/*.apk keys/wgswitch.pem --title "${GITHUB_REF_NAME}" --generate-notes
+        # --target creates the tag on the tested commit when it doesn't
+        # exist yet (release workflow); a pushed tag already exists.
+        run: gh release create "$RELEASE_TAG" dist/*.apk keys/wgswitch.pem --target "$GITHUB_SHA" --title "$RELEASE_TAG" --generate-notes
 
   pages:
-    if: startsWith(github.ref, 'refs/tags/')
+    if: inputs.release_tag != '' || startsWith(github.ref, 'refs/tags/')
     needs: [ build, integration ]
     runs-on: ubuntu-24.04
     permissions:
@@ -170,7 +183,7 @@ jobs:
           <pre>wget -O /etc/apk/keys/wgswitch.pem ${base}/wgswitch.pem
           echo '${base}/packages.adb' > /etc/apk/repositories.d/wgswitch.list
           apk update &amp;&amp; apk add wgswitch luci-app-wgswitch</pre>
-          <p>Release: ${GITHUB_REF_NAME}. Source: <a href="https://github.com/${GITHUB_REPOSITORY}">${GITHUB_REPOSITORY}</a></p>
+          <p>Release: ${RELEASE_TAG}. Source: <a href="https://github.com/${GITHUB_REPOSITORY}">${GITHUB_REPOSITORY}</a></p>
           EOF
       - uses: actions/upload-pages-artifact@v5
         with:

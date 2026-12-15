@@ -47,7 +47,9 @@
       "Bash(gh repo delete:*)",
       "Bash(gh release:*)",
       "Bash(git tag:*)",
-      "Bash(git push origin v*)"
+      "Bash(git push origin v*)",
+      "Bash(gh workflow run:*)",
+      "Bash(gh api -X POST repos/*/actions/workflows/*)"
     ]
   }
 }

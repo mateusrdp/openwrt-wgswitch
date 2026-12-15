@@ -77,6 +77,9 @@ when a new external command is used. Keep README.md in step with the code.
 - LuCI never runs long operations directly. It uses `--bg`, which queues
   the job in `$WGS_RUN/queue` for the daemon, because rpcd's exec timeout
   would otherwise cut a connect off halfway.
-- Release: bump `PKG_VERSION` in both Makefiles, tag `vX.Y.Z`, push the
-  tag. CI builds, signs the index with the `APK_SIGN_KEY` secret, and
-  publishes the GitHub Release + the Pages feed.
+- Release: bump `PKG_VERSION` in both Makefiles in the PR that changes the
+  code. After merging, the owner runs **Actions > release > Run workflow**
+  on `main`. That runs the whole build workflow and, if it passes, tags
+  `vX.Y.Z` on that commit, signs the index with the `APK_SIGN_KEY` secret,
+  and publishes the GitHub Release and the Pages feed. Pushing a `v*` tag
+  by hand still works too. Claude never starts a release.
