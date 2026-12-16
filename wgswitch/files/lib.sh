@@ -551,25 +551,38 @@ probe_rules() {  # the two rule specs, one per line
 }
 probe_begin() {  # sets up the policy rules; call once per test run
     probe_end
-    _pb_ok=0
+    _pb_ok=0; _pb_err=
     _pb_specs=$(probe_rules)
     for _fam in 4 6; do
         _pb_r=$(ip -"$_fam" route show default 2>/dev/null | grep -v "dev $IFACE\( \|$\)" | grep -v "dev $PROBE_IF\( \|$\)" | head -n1)
         [ -n "$_pb_r" ] || continue
         # shellcheck disable=SC2086
-        ip -"$_fam" route replace $_pb_r table "$PROBE_TABLE" 2>/dev/null || continue
+        _pb_e=$(ip -"$_fam" route replace $_pb_r table "$PROBE_TABLE" 2>&1) || { _pb_err=$_pb_e; continue; }
         _pb_fam_ok=1
         while read -r _pb_spec; do
             # shellcheck disable=SC2086
-            ip -"$_fam" rule add $_pb_spec 2>/dev/null || _pb_fam_ok=0
+            _pb_e=$(ip -"$_fam" rule add $_pb_spec 2>&1) || { _pb_fam_ok=0; _pb_err=$_pb_e; }
         done <<RULES
 $_pb_specs
 RULES
         [ "$_pb_fam_ok" = 1 ] && _pb_ok=1
     done
-    [ "$_pb_ok" = 1 ] || { log_err "probe: no underlay default route found (a default route that is not via $IFACE)"; return 1; }
-    return 0
+    [ "$_pb_ok" = 1 ] && return 0
+    # Say what actually failed: a missing route and a failing ip command
+    # used to share one message, which pointed at routing when the cause was
+    # BusyBox's ip replacing ip-full (it can't use table numbers above 255).
+    if [ -z "$_pb_err" ]; then
+        _pb_why="no underlay default route found (a default route that is not via $IFACE)"
+    elif ! ip -V 2>/dev/null | grep -q iproute2; then
+        _pb_why="$(command -v ip) is BusyBox's ip, which can't use routing table $PROBE_TABLE; tests need ip-full ('apk fix ip-full')"
+    else
+        _pb_why="couldn't set up the test routing: $_pb_err"
+    fi
+    log_err "probe: $_pb_why"
+    state_set event "test not run at $(date '+%F %T'): $_pb_why"
+    return 1
 }
+
 probe_end() {
     ip link del dev "$PROBE_IF" 2>/dev/null || true
     _pe_specs=$(probe_rules)

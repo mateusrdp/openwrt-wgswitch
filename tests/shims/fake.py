@@ -159,8 +159,16 @@ def wg_main(argv):
 
 # ------------------------------------------------------------------- ip
 def ip_main(argv):
+    # net/busybox_ip: behave like BusyBox's ip (no -V, no table ids > 255)
+    busybox = os.path.exists(p("net", "busybox_ip"))
+    if argv == ["-V"]:
+        if busybox: print("BusyBox v1.37.0 multi-call binary.", file=sys.stderr); return 1
+        print("ip utility, iproute2-6.18.0"); return 0
     fam = "4"
     if argv and argv[0] in ("-4", "-6"): fam = argv[0][1]; argv = argv[1:]
+    for key in ("table", "lookup"):
+        if busybox and key in argv and argv[argv.index(key) + 1].isdigit() and int(argv[argv.index(key) + 1]) > 255:
+            print(f"ip: invalid argument '{argv[argv.index(key) + 1]}' to 'table'", file=sys.stderr); return 1
     if argv[:2] == ["link", "add"]:
         dev = argv[argv.index("dev") + 1]
         if dev_load(dev) is not None: print("RTNETLINK answers: File exists", file=sys.stderr); return 2
