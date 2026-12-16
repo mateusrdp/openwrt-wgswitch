@@ -4,7 +4,9 @@ LUCI_TITLE:=LuCI page for wgswitch (Network > VPN)
 LUCI_DEPENDS:=+luci-base +wgswitch
 LUCI_PKGARCH:=all
 
-PKG_VERSION:=0.2.2
+# Set by CI from the git tags (scripts/version.sh); main is protected, so
+# a release can't commit a bump. 0.0.0 marks a local build.
+PKG_VERSION:=0.0.0
 PKG_RELEASE:=1
 PKG_MAINTAINER:=Mateus <mateusrdp@users.noreply.github.com>
 PKG_LICENSE:=GPL-2.0-only
