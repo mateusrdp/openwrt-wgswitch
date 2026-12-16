@@ -503,6 +503,22 @@ W results --json
 printf '%s' "$OUT" | jq -e '(map(select(.name=="acme.ch-1"))[0].status == "ok") and (map(select(.name=="acme.gone"))[0] | .status == "fail" and .ms == null and (.detail | test("unknown server gone")))' >/dev/null \
     && ok || bad "queued results: $OUT"
 
+t "test: when the probe routing can't be set up, the log and the last event say why"
+setup; W add "$(mkconf AU-1 10.0.0.1)" AU-1; reach 10.0.0.1
+: > "$FAKE/net/busybox_ip"
+W test AU-1
+has "$(cat "$FAKE/log/syslog")" "is BusyBox's ip, which can't use routing table 5157" "(BusyBox ip named)"
+hasnt "$(cat "$FAKE/log/syslog")" "no underlay default route" "(not blamed on routing)"
+W status --json
+printf '%s' "$OUT" | jq -e '.event | test("^test not run at .*: .*BusyBox.*apk fix ip-full")' >/dev/null && ok || bad "event: $OUT"
+rm -f "$FAKE/net/busybox_ip"
+printf 'default dev vpn proto static\n' > "$FAKE/net/routes4"; : > "$FAKE/log/syslog"
+W test AU-1
+has "$(cat "$FAKE/log/syslog")" "no underlay default route found" "(a real missing route still says so)"
+setup; W add "$(mkconf AU-1 10.0.0.1)" AU-1; reach 10.0.0.1
+W test AU-1; rc 0
+hasnt "$(cat "$FAKE/log/syslog")" "probe:" "(full ip: no probe error)"
+
 echo
 echo "passed: $PASS  failed: $FAIL"
 [ "$FAIL" = 0 ]
