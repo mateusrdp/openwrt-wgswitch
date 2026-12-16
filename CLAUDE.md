@@ -64,6 +64,7 @@ scripts/dev-setup.sh              per-clone setup (hook, tools); runs at session
 shellcheck -s sh -x -P wgswitch/files wgswitch/files/wgswitch wgswitch/files/lib.sh
 sh tests/run.sh -v
 sh scripts/check-secrets.sh --all
+sh scripts/test-version.sh
 ```
 
 New behaviour gets a test in `tests/run.sh`. Extend `tests/shims/fake.py`
@@ -77,9 +78,11 @@ when a new external command is used. Keep README.md in step with the code.
 - LuCI never runs long operations directly. It uses `--bg`, which queues
   the job in `$WGS_RUN/queue` for the daemon, because rpcd's exec timeout
   would otherwise cut a connect off halfway.
-- Release: bump `PKG_VERSION` in both Makefiles in the PR that changes the
-  code. After merging, the owner runs **Actions > release > Run workflow**
-  on `main`. That runs the whole build workflow and, if it passes, tags
-  `vX.Y.Z` on that commit, signs the index with the `APK_SIGN_KEY` secret,
-  and publishes the GitHub Release and the Pages feed. Pushing a `v*` tag
-  by hand still works too. Claude never starts a release.
+- Release: versions come from git tags, not the Makefiles (`PKG_VERSION`
+  stays `0.0.0`; don't bump it). The owner runs **Actions > release > Run
+  workflow** on `main` with a bump (patch, minor, major). `scripts/version.sh`
+  works out the next `vX.Y.Z`; the whole build workflow runs with it and,
+  if it passes, tags that commit, signs the index with the `APK_SIGN_KEY`
+  secret, and publishes the GitHub Release and the Pages feed. Other builds
+  are `<last release>_git<commit time>`. Pushing a `v*` tag by hand still
+  works too. Claude never starts a release.

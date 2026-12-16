@@ -7,6 +7,8 @@ name: build
 #     workflow): release_tag is set, and the Release step creates the tag
 #     on the commit that was just tested and built, or
 #   - when a v* tag is pushed by hand.
+# The version comes from the tag being released; any other build is a test
+# build, <last release>_git<commit time> (scripts/version.sh).
 
 on:
   push:
@@ -48,6 +50,9 @@ jobs:
         run: |
           shellcheck -s sh -x -P wgswitch/files wgswitch/files/wgswitch wgswitch/files/lib.sh
           shellcheck -s sh scripts/*.sh tests/run.sh tests/integration.sh setup-repo.sh setup-claude.sh .githooks/pre-commit
+
+      - name: Version script tests
+        run: sh scripts/test-version.sh
 
       - name: BusyBox ash syntax
         run: for f in wgswitch/files/wgswitch wgswitch/files/lib.sh; do busybox ash -n "$f"; done
@@ -106,6 +111,14 @@ jobs:
           [ -n "$APK_SIGN_KEY" ] || { echo "::error::secret APK_SIGN_KEY is not set (run setup-repo.sh)"; exit 1; }
           printf '%s\n' "$APK_SIGN_KEY" | openssl ec -pubout 2>/dev/null > /tmp/derived.pem
           diff -q /tmp/derived.pem keys/wgswitch.pem || { echo "::error::APK_SIGN_KEY does not match keys/wgswitch.pem"; exit 1; }
+
+      - name: Version
+        run: |
+          # the Makefiles carry no version: main is protected, so a release
+          # can't commit a bump (scripts/version.sh)
+          if [ -n "$RELEASE_TAG" ]; then v=${RELEASE_TAG#v}; else v=$(sh scripts/version.sh dev); fi
+          sh scripts/version.sh stamp "$v" wgswitch/Makefile luci-app-wgswitch/Makefile
+          echo "Version **$v**" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build with the OpenWrt SDK
         uses: openwrt/gh-action-sdk@v11
